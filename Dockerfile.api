@@ -15,8 +15,11 @@ COPY scripts /app/scripts
 COPY harness /app/harness
 COPY data/scenarios /app/data/scenarios
 COPY configs /app/configs
+COPY policies /app/policies
 COPY backend/app /app/app
 RUN mkdir -p /app/data/runs && chmod +x /app/scripts/*.sh
+# 依据策略唯一真源预生成 RTL 编译宏头，保证无卷挂载的镜像也能直接综合/仿真
+RUN sh /app/scripts/set_refill_policy.sh "$(sed -n 's/^active=//p' /app/policies/active_policy.cfg | tr -d '[:space:]')"
 
 ENV PYTHONPATH=/app
 EXPOSE 13500

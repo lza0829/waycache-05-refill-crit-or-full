@@ -28,6 +28,19 @@ module tb_dual_isolation;
     integer i;
     integer errors;
 
+    // 双核回填拍数私有读接线（隔墙各自独立）
+    wire [2:0] a_refill_beats;
+    wire       a_crit_pulse;
+    wire       a_rsp_bypass;
+    wire [2:0] b_refill_beats;
+    wire       b_crit_pulse;
+    wire       b_rsp_bypass;
+    integer   a_peak_beats;
+    integer   b_peak_beats;
+    integer   par_cyc;
+    reg       a_saw_bypass;
+    reg       b_saw_bypass;
+
     dual_bank_guard dut (
         .clk             (clk),
         .rst_n           (rst_n),
@@ -70,7 +83,13 @@ module tb_dual_isolation;
         .b_mem_rsp_rdata (b_mem_rsp_rdata),
         .b_mem_rsp_err   (1'b0),
         .b_cnt_miss      (b_cnt_miss),
-        .b_cnt_wb        (b_cnt_wb)
+        .b_cnt_wb        (b_cnt_wb),
+        .a_dbg_refill_beats (a_refill_beats),
+        .a_dbg_crit_pulse   (a_crit_pulse),
+        .a_dbg_rsp_bypass   (a_rsp_bypass),
+        .b_dbg_refill_beats (b_refill_beats),
+        .b_dbg_crit_pulse   (b_crit_pulse),
+        .b_dbg_rsp_bypass   (b_rsp_bypass)
     );
 
     initial clk = 1'b0;
@@ -121,6 +140,50 @@ module tb_dual_isolation;
         end
     endtask
 
+    // 甲乙同拍发起的并行读缺失：两核回填在各自通道独立推进
+    task automatic parallel_read_miss(input [13:0] addr_a, input [13:0] addr_b);
+        begin
+            @(negedge clk);
+            while (!a_req_ready || !b_req_ready) @(negedge clk);
+            a_req_valid = 1'b1; a_req_op = `WC_OP_READ; a_req_addr = addr_a; a_req_wdata = 32'd0; a_req_wstrb = 4'b0000;
+            b_req_valid = 1'b1; b_req_op = `WC_OP_READ; b_req_addr = addr_b; b_req_wdata = 32'd0; b_req_wstrb = 4'b0000;
+            @(negedge clk);
+            a_req_valid = 1'b0;
+            b_req_valid = 1'b0;
+            a_peak_beats = 0;
+            b_peak_beats = 0;
+            a_saw_bypass = 1'b0;
+            b_saw_bypass = 1'b0;
+            par_cyc      = 0;
+            // 先等两通道各自交数（抢返策略可能在半行阶段即返回）
+            while (!a_rsp_valid || !b_rsp_valid) begin
+                @(negedge clk);
+                par_cyc = par_cyc + 1;
+                if (a_refill_beats > a_peak_beats) a_peak_beats = a_refill_beats;
+                if (b_refill_beats > b_peak_beats) b_peak_beats = b_refill_beats;
+                if (a_rsp_bypass) a_saw_bypass = 1'b1;
+                if (b_rsp_bypass) b_saw_bypass = 1'b1;
+            end
+            if (a_rsp_bypass) a_saw_bypass = 1'b1;
+            if (b_rsp_bypass) b_saw_bypass = 1'b1;
+            // 应答后继续采样，确认两核后台把四字突发各自独立补齐到 4 拍，
+            // 抢返策略下提前交数不能打断本行剩余字拍的私有回填进度。
+            while (a_refill_beats < 3'd4 || b_refill_beats < 3'd4) begin
+                @(negedge clk);
+                par_cyc = par_cyc + 1;
+                if (a_refill_beats > a_peak_beats) a_peak_beats = a_refill_beats;
+                if (b_refill_beats > b_peak_beats) b_peak_beats = b_refill_beats;
+                if (par_cyc > 200) begin
+                    $display("FAIL_PARALLEL_TIMEOUT a_beats=%0d b_beats=%0d", a_refill_beats, b_refill_beats);
+                    errors = errors + 1;
+                    disable parallel_read_miss;
+                end
+            end
+            $display("PARALLEL_MISS addr_a=0x%04x addr_b=0x%04x a_peak_beats=%0d b_peak_beats=%0d parallel_cyc=%0d a_bypass=%0d b_bypass=%0d",
+                     addr_a, addr_b, a_peak_beats, b_peak_beats, par_cyc, a_saw_bypass, b_saw_bypass);
+        end
+    endtask
+
     initial begin
         errors = 0;
         a_req_valid = 1'b0; b_req_valid = 1'b0;
@@ -151,6 +214,20 @@ module tb_dual_isolation;
 
         run_a(`WC_OP_READ,  14'h0010, 32'd0);
         if (a_rsp_rdata !== 32'hA1A1_0010 || a_cnt_wb < 16'd1) errors = errors + 1;
+
+        // 双核同拍并行读缺失（不同组冷地址）：回填拍数私有读须各自独立推进到 4，
+        // 任一方的回填进度都不得被另一方波及，且返回数据各自等于本核慢存真值。
+        parallel_read_miss(14'h0200, 14'h0240);
+        if (a_peak_beats < 4 || b_peak_beats < 4) begin
+            $display("FAIL_PARALLEL_BEATS a_peak=%0d b_peak=%0d", a_peak_beats, b_peak_beats);
+            errors = errors + 1;
+        end
+        if (a_rsp_rdata !== mem_a[10'h200] || b_rsp_rdata !== mem_b[10'h240]) begin
+            $display("FAIL_PARALLEL_DATA a=0x%08x b=0x%08x", a_rsp_rdata, b_rsp_rdata);
+            errors = errors + 1;
+        end
+        $display("DUAL_BEATS a_peak=%0d b_peak=%0d a_bypass=%0d b_bypass=%0d",
+                 a_peak_beats, b_peak_beats, a_saw_bypass, b_saw_bypass);
 
         $display("SUMMARY a_miss=%0d a_wb=%0d b_miss=%0d b_wb=%0d errors=%0d",
                  a_cnt_miss, a_cnt_wb, b_cnt_miss, b_cnt_wb, errors);

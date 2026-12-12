@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
-from harness import views
+from harness import refill_policy, views
+from harness.policy_gate import MODES as POLICY_MODES
 
 app = FastAPI(title="路存 · 二路组相联片上缓存观测服务", version="1.0.0")
 app.add_middleware(
@@ -38,6 +39,8 @@ def _sanitize(payload: dict[str, Any]) -> dict[str, Any]:
         out["table"] = payload["table"]
     if payload.get("secondary_table") is not None:
         out["secondary_table"] = payload["secondary_table"]
+    if payload.get("wave_table") is not None:
+        out["wave_table"] = payload["wave_table"]
     if payload.get("wave_tracks") is not None:
         out["wave_tracks"] = payload["wave_tracks"]
     return out
@@ -156,3 +159,44 @@ def api_verdict_get():
 @app.post("/api/verdict")
 def api_verdict_run():
     return _sanitize(views.verdict_view(force_run=True))
+
+
+@app.get("/api/refill-policy")
+def api_refill_policy_get():
+    active = refill_policy.active_policy()
+    meta = refill_policy.POLICY_META.get(active, {})
+    gate = refill_policy.policy_gate_view()
+    return {
+        "active": active,
+        "name": meta.get("name", ""),
+        "half_line": meta.get("half_line", ""),
+        "desc": meta.get("desc", ""),
+        "available_modes": list(POLICY_MODES),
+        "gate_passed": bool(gate.get("passed")),
+    }
+
+
+@app.post("/api/refill-policy/{mode}")
+def api_refill_policy_switch(mode: str):
+    if mode not in POLICY_MODES:
+        raise HTTPException(status_code=400, detail=f"未知策略 {mode}，仅支持 {list(POLICY_MODES)}")
+    # 直接调用脚本封装，保持与命令行同一切换入口（唯一真源 + 头文件原子更新）
+    import subprocess
+
+    proc = subprocess.run(
+        ["sh", str(views.runner.SCRIPTS_DIR / "set_refill_policy.sh"), mode],
+        cwd=str(views.runner.ROOT),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if proc.returncode != 0:
+        raise HTTPException(status_code=500, detail=(proc.stderr or proc.stdout or "策略切换失败"))
+    meta = refill_policy.POLICY_META[mode]
+    return {
+        "active": mode,
+        "name": meta["name"],
+        "half_line": meta["half_line"],
+        "switched": True,
+        "notice": "已切换 RTL 编译策略；点击“运行双策略样本验证”重新编译并刷新四档样本与时序。",
+    }

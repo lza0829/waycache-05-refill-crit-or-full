@@ -534,3 +534,71 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+/* 回填返回策略切换卡片 */
+.policy-switch-card {
+  border: 1px solid var(--line, #e3d9ca);
+  border-radius: 14px;
+  background: #fbf7f0;
+  padding: 16px 18px;
+  margin: 14px 0 18px;
+}
+
+.policy-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.policy-mode-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1.5px solid #d8ccba;
+  background: #ffffff;
+  color: var(--ink, #3a332c);
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
+}
+
+.policy-mode-chip:hover:not(:disabled) {
+  border-color: #7c1d35;
+  box-shadow: 0 4px 14px rgba(124, 29, 53, 0.12);
+}
+
+.policy-mode-chip.active {
+  border-color: #1e6b52;
+  background: #eef6f2;
+  box-shadow: inset 0 0 0 1px #1e6b52;
+}
+
+.policy-mode-chip strong {
+  font-size: 15px;
+}
+
+.policy-mode-chip small {
+  color: var(--ink-muted, #7a7064);
+  line-height: 1.5;
+}
+
+.policy-mode-chip em {
+  font-style: normal;
+  font-size: 12px;
+  color: #1e6b52;
+}
+
+.policy-mode-chip:disabled {
+  cursor: progress;
+  opacity: 0.75;
+}
+
+.policy-footnote {
+  margin: 12px 0 0;
+  color: var(--ink-muted, #7a7064);
+  font-size: 12.5px;
+  line-height: 1.6;
+}

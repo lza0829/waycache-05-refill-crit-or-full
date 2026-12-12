@@ -19,6 +19,7 @@ STATE_LABELS = {
     "9": "全片扫描",
     "10": "扫描步进",
     "11": "异常收口",
+    "12": "整行应答",
 }
 
 OP_LABELS = {
@@ -47,6 +48,28 @@ def parse_tagged_lines(log: str, prefix: str) -> list[dict[str, str]]:
 def parse_summary(log: str) -> dict[str, str]:
     rows = parse_tagged_lines(log, "SUMMARY")
     return rows[-1] if rows else {}
+
+
+def parse_refill_wave(log: str, limit: int = 40) -> list[list[str]]:
+    """解析回填策略激励的逐拍时序采样，转成可展示的中文节拍表。"""
+    samples = parse_tagged_lines(log, "REFILL_WAVE")[:limit]
+    rows: list[list[str]] = []
+    for s in samples:
+        state = s.get("state", "0")
+        handshake = "请求" if s.get("mem_req") == "1" else ("回字" if s.get("mem_rsp") == "1" else "空闲")
+        src = "旁路抢返" if s.get("bypass") == "1" else ("查表命中" if s.get("rsp_hit") == "1" else ("整行落定" if s.get("rsp_valid") == "1" else "—"))
+        rows.append(
+            [
+                f"第 {s.get('cyc', '0')} 拍",
+                STATE_LABELS.get(state, f"状态 {state}"),
+                handshake,
+                f"{s.get('beats', '0')} / 4",
+                "命中" if s.get("crit") == "1" else "—",
+                "吐出成品" if s.get("rsp_valid") == "1" else "无",
+                src,
+            ]
+        )
+    return rows
 
 
 def parse_wave_tracks(log: str, limit: int = 48) -> tuple[list[dict], list[list[str]]]:

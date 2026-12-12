@@ -1,0 +1,16 @@
+# 关键字抢返（critical-word-first）策略说明
+#
+# 慢存四字突发回填途中，控制器持续跟踪回填字拍指针 cur_word_idx：
+#   - 当返回字拍恰好等于请求目标字偏移 r_target_off 时，回填状态机拉高
+#     “关键字旁路钩” crit_capture_pulse，并把该拍数据锁进 captured_target_word。
+#   - 顶层在 WC_ST_REFILL_WAIT 半行阶段识别该旁路钩后，当场向处理器吐出
+#     rsp_valid 读成品（数据取自 captured_target_word），随后状态机继续在后台
+#     把剩余字拍补齐，直至整行装满、标记落定后才回到空闲。
+#   - 未发生缺失、原本就能直接命中的常规请求完全不经过回填状态机，仍在
+#     WC_ST_LOOKUP 当拍交数，行为与整行落定策略逐拍一致，不受本策略影响。
+#
+# 半行阶段语义：目标关键字落在行首/行中/行末时，关键字拍返回即有可读成品；
+# 黄金主存对读在关键字返回的同一拍核对该字，不等待整行落定。
+code=refill_crit_first
+name=关键字先返
+half_line_product=1

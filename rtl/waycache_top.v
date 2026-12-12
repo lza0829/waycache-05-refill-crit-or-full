@@ -1,4 +1,5 @@
 `include "waycache_defs.vh"
+`include "wc_refill_policy.vh"
 
 // 顶层二路组相联片上缓存控制器
 module waycache_top (
@@ -46,7 +47,11 @@ module waycache_top (
     output wire [3:0]            dbg_state,
     output wire                  dbg_victim_way,
     output wire                  dbg_hit_way,
-    output wire [3:0]            dbg_byte_parity
+    output wire [3:0]            dbg_byte_parity,
+    // 回填观测：当前行已落定字拍数（0..4）与关键字旁路钩脉冲
+    output wire [2:0]            dbg_refill_beats,
+    output wire                  dbg_crit_pulse,
+    output wire                  dbg_rsp_bypass
 );
     reg [3:0]            state;
     reg [1:0]            lat_op;
@@ -250,6 +255,8 @@ module waycache_top (
     wire [`WC_ADDR_W-1:0] rf_mem_addr;
     wire                  rf_last_word;
     wire [`WC_DATA_W-1:0] rf_target_word;
+    wire                  rf_crit_pulse;
+    wire [2:0]            rf_beat_count;
 
     refill_fsm u_refill_fsm (
         .clk                  (clk),
@@ -264,7 +271,9 @@ module waycache_top (
         .cur_word_idx         (rf_cur_idx),
         .refill_mem_addr      (rf_mem_addr),
         .refill_last_word     (rf_last_word),
-        .captured_target_word (rf_target_word)
+        .captured_target_word (rf_target_word),
+        .crit_capture_pulse   (rf_crit_pulse),
+        .refill_beat_count    (rf_beat_count)
     );
 
     // 总线守望
@@ -336,6 +345,21 @@ module waycache_top (
     assign dbg_state      = state;
     assign dbg_victim_way = lat_victim_way;
     assign dbg_hit_way    = hit_way;
+
+    // 关键字抢返：仅在关键字抢返策略编译下，半行阶段命中旁路钩才提前交数。
+    // 整行落定策略下该恒为 0，半行阶段绝不吐出成品。
+`ifdef WC_REFILL_CRIT_FIRST
+    wire crit_early_return = (state == `WC_ST_REFILL_WAIT) && rf_crit_pulse
+                          && (lat_op == `WC_OP_READ);
+`else
+    wire crit_early_return = 1'b0;
+`endif
+
+    assign dbg_refill_beats = rf_beat_count;
+    assign dbg_crit_pulse   = rf_crit_pulse;
+    // 应答来源观测：1=关键字旁路抢返（半行成品），0=查表命中或整行落定成品
+    reg dbg_rsp_bypass_r;
+    assign dbg_rsp_bypass = dbg_rsp_bypass_r;
 
     line_checksum u_line_checksum (
         .clk          (clk),
@@ -587,9 +611,11 @@ module waycache_top (
             rsp_rdata      <= {`WC_DATA_W{1'b0}};
             rsp_hit        <= 1'b0;
             rsp_err        <= 1'b0;
+            dbg_rsp_bypass_r <= 1'b0;
         end else begin
             rsp_valid <= 1'b0;
             rsp_err   <= 1'b0;
+            dbg_rsp_bypass_r <= 1'b0;
 
             case (state)
                 `WC_ST_IDLE: begin
@@ -677,20 +703,57 @@ module waycache_top (
                     end else if (mem_rsp_valid) begin
                         if (mem_rsp_err) begin
                             state <= `WC_ST_ERR_RSP;
-                        end else if (rf_last_word) begin
-                            state <= `WC_ST_REFILL_DONE;
                         end else begin
-                            state <= `WC_ST_REFILL_REQ;
+`ifdef WC_REFILL_CRIT_FIRST
+                            // 关键字抢返：关键字拍（含行末字）一返回，下一拍当场交数，
+                            // 后台仍继续突发；非关键字拍静默推进，半行阶段无成品。
+                            if (crit_early_return) begin
+                                rsp_valid        <= 1'b1;
+                                rsp_hit          <= 1'b0;
+                                rsp_rdata        <= mem_rsp_rdata;
+                                dbg_rsp_bypass_r <= 1'b1;
+                            end
+                            if (rf_last_word) begin
+                                state <= `WC_ST_REFILL_DONE;
+                            end else begin
+                                state <= `WC_ST_REFILL_REQ;
+                            end
+`else
+                            // 整行落定：半行阶段一律不交数，装满后进入专用整行应答状态
+                            if (rf_last_word) begin
+                                state <= `WC_ST_LINE_RSP;
+                            end else begin
+                                state <= `WC_ST_REFILL_REQ;
+                            end
+`endif
                         end
                     end
                 end
 
+`ifdef WC_REFILL_CRIT_FIRST
                 `WC_ST_REFILL_DONE: begin
+                    // 抢返策略下读成品已在关键字拍旁路交出，这里只做标记/脏位落定收尾。
+                    // 写缺失不走旁路（无读数据需求），在本拍合并写数据并补发写应答。
+                    if (lat_op == `WC_OP_WRITE) begin
+                        rsp_valid <= 1'b1;
+                        rsp_hit   <= 1'b0;
+                        rsp_rdata <= {`WC_DATA_W{1'b0}};
+                    end
+                    state <= `WC_ST_IDLE;
+                end
+`else
+                `WC_ST_LINE_RSP: begin
+                    // 整行四字全部装满后的统一交付拍（行首/行中/行末均在此交数）
                     rsp_valid <= 1'b1;
                     rsp_hit   <= 1'b0;
                     rsp_rdata <= (lat_op == `WC_OP_READ) ? rf_target_word : {`WC_DATA_W{1'b0}};
-                    state     <= `WC_ST_IDLE;
+                    state     <= `WC_ST_REFILL_DONE;
                 end
+
+                `WC_ST_REFILL_DONE: begin
+                    state <= `WC_ST_IDLE;
+                end
+`endif
 
                 `WC_ST_MAINT_INV: begin
                     rsp_valid <= 1'b1;

@@ -31,6 +31,7 @@
 `define WC_ST_FLUSH_SCAN  4'd9
 `define WC_ST_FLUSH_NEXT  4'd10
 `define WC_ST_ERR_RSP     4'd11
+`define WC_ST_LINE_RSP    4'd12
 
 // 下级慢存握手超时默认拍数上限
 `define WC_WATCHDOG_LIMIT 16'd64

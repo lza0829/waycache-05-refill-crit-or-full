@@ -49,7 +49,15 @@ module dual_bank_guard (
     input  wire [`WC_DATA_W-1:0] b_mem_rsp_rdata,
     input  wire                  b_mem_rsp_err,
     output wire [15:0]           b_cnt_miss,
-    output wire [15:0]           b_cnt_wb
+    output wire [15:0]           b_cnt_wb,
+
+    // 双核回填拍数私有读：甲乙各自独立，隔墙不共享
+    output wire [2:0]            a_dbg_refill_beats,
+    output wire                  a_dbg_crit_pulse,
+    output wire                  a_dbg_rsp_bypass,
+    output wire [2:0]            b_dbg_refill_beats,
+    output wire                  b_dbg_crit_pulse,
+    output wire                  b_dbg_rsp_bypass
 );
     waycache_top u_bank_alpha (
         .clk              (clk),
@@ -87,7 +95,10 @@ module dual_bank_guard (
         .dbg_state        (),
         .dbg_victim_way   (),
         .dbg_hit_way      (),
-        .dbg_byte_parity  ()
+        .dbg_byte_parity  (),
+        .dbg_refill_beats (a_dbg_refill_beats),
+        .dbg_crit_pulse   (a_dbg_crit_pulse),
+        .dbg_rsp_bypass   (a_dbg_rsp_bypass)
     );
 
     waycache_top u_bank_beta (
@@ -126,6 +137,9 @@ module dual_bank_guard (
         .dbg_state        (),
         .dbg_victim_way   (),
         .dbg_hit_way      (),
-        .dbg_byte_parity  ()
+        .dbg_byte_parity  (),
+        .dbg_refill_beats (b_dbg_refill_beats),
+        .dbg_crit_pulse   (b_dbg_crit_pulse),
+        .dbg_rsp_bypass   (b_dbg_rsp_bypass)
     );
 endmodule

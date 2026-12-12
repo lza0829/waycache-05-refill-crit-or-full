@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from harness import log_parser, runner, synth_report
+from harness import log_parser, refill_policy, runner, synth_report
 
 
 def _ensure_log(script_name: str, log_name: str, force_run: bool = False) -> tuple[bool, str]:
@@ -28,15 +28,33 @@ def overview_view() -> dict:
     basic_ok = "SIM_PASS" in basic_log if basic_log else None
     synth_ok = synth_info["passed"] if synth_info else None
 
+    active = refill_policy.active_policy()
+    meta = refill_policy.POLICY_META.get(active, refill_policy.POLICY_META["line_done"])
+    gate = refill_policy.policy_gate_view()
+    active_log = gate.get("logs", {}).get(active, {})
+    beats_match = active_log.get("beats_match", 0)
+    beats_total = active_log.get("beats_total", 0)
+
     return {
         "title": "缓存概貌",
-        "subtitle": "二路组相联片上缓存控制器硬件规格与已装载验证轨迹总览",
+        "subtitle": "二路组相联片上缓存控制器硬件规格、回填返回策略与已装载验证轨迹总览",
         "status": "pass" if (basic_ok is not False and synth_ok is not False) else "fail",
         "metrics": [
             {"label": "缓存组织", "value": "16 组 × 2 路", "tone": "accent"},
             {"label": "单行字宽", "value": "4 字（16 字节）", "tone": "neutral"},
             {"label": "验证轨迹", "value": f"{len(traces)} 套", "tone": "neutral"},
             {"label": "架构方案", "value": f"{len(profiles)} 组", "tone": "neutral"},
+            {"label": "回填返回策略", "value": meta["name"], "tone": "accent"},
+            {
+                "label": "回填进度对读",
+                "value": f"{beats_match}/{beats_total} 字拍一致" if beats_total else "未采集",
+                "tone": "ok" if beats_total and beats_match == beats_total else "neutral",
+            },
+            {
+                "label": "半行成品",
+                "value": meta["half_line"],
+                "tone": "ok" if active == "crit_first" else "neutral",
+            },
             {
                 "label": "最近综合",
                 "value": "零锁存通过" if synth_ok else ("未运行" if synth_ok is None else "发现异常"),
@@ -45,6 +63,7 @@ def overview_view() -> dict:
         ],
         "highlights": [
             "地址空间采用十四位字地址：高八位作标记，中间四位选组号，低两位定位行内字偏移。",
+            f"慢存突发回填当前按「{meta['name']}」策略交数：{meta['desc']}；回填逐拍进度与黄金主存对读在慢存回填页可核查。",
             "写命中默认采用写回策略并置位脏标志，缺失淘汰脏行时先经四字写回缓冲落盘再回填。",
             "所有仿真激励均配套黄金参考主存，终局冲刷后逐字核对主存真值，并由综合净查把关零锁存器。",
         ],
@@ -114,6 +133,12 @@ def lookup_view(force_run: bool = False) -> dict:
     cases = log_parser.parse_tagged_lines(log, "CASE")
     summary = log_parser.parse_summary(log)
 
+    active = refill_policy.active_policy()
+    meta = refill_policy.POLICY_META.get(active, refill_policy.POLICY_META["line_done"])
+    gate = refill_policy.policy_gate_view()
+    crit_map = gate.get("crit_samples", {})
+    line_map = gate.get("line_samples", {})
+
     rows = []
     for idx, c in enumerate(cases, 1):
         op_cn = log_parser.OP_LABELS.get(c.get("op", ""), c.get("op", ""))
@@ -133,9 +158,32 @@ def lookup_view(force_run: bool = False) -> dict:
             ]
         )
 
+    # 双路命中页对回填半行读出状态的对齐展示：缺失样本在当前策略下能否半行交数
+    label_cn = {
+        "line_head_off0": "行首字缺失",
+        "line_mid_off2": "行中字缺失",
+        "line_tail_off3": "行末字缺失",
+        "no_miss_hit": "无缺失命中对照",
+    }
+    active_map = crit_map if active == "crit_first" else line_map
+    align_rows = []
+    for lbl in ("line_head_off0", "line_mid_off2", "line_tail_off3", "no_miss_hit"):
+        s = active_map.get(lbl, {})
+        if s.get("rsp_hit") == "1":
+            product = "查表命中（不经回填）"
+        else:
+            product = "半行阶段提前交数" if s.get("half_product") == "1" else "整行落定后才交数"
+        align_rows.append([
+            label_cn.get(lbl, lbl),
+            s.get("addr", "—"),
+            f"字位 {s.get('off', '—')}",
+            product,
+            "一致" if s.get("rdata") == s.get("golden") else "偏差",
+        ])
+
     return {
         "title": "双路命中",
-        "subtitle": "冷启填充、同组双路并存、字节掩码局部写命中与终局黄金主存全量核对",
+        "subtitle": "冷启填充、同组双路并存、字节掩码局部写命中、终局黄金主存核对与回填半行读出对齐",
         "status": "pass" if ok else "fail",
         "metrics": [
             {"label": "验证结论", "value": "全部通过" if ok else "存在偏差", "tone": "ok" if ok else "bad"},
@@ -143,14 +191,20 @@ def lookup_view(force_run: bool = False) -> dict:
             {"label": "写命中次数", "value": summary.get("wr_hit", "0"), "tone": "neutral"},
             {"label": "缺失回填", "value": summary.get("miss", "0"), "tone": "neutral"},
             {"label": "双路重名告警", "value": summary.get("conflict", "0"), "tone": "ok" if summary.get("conflict", "0") == "0" else "bad"},
+            {"label": "回填半行读出", "value": meta["half_line"], "tone": "ok" if active == "crit_first" else "neutral"},
         ],
         "highlights": [
-            "同组两路装入不同标记后互不淘汰，行内其余三个字偏移随后访问均直接命中。",
+            "同组两路装入不同标记后互不淘汰，行内其余三个字偏移随后访问均直接命中；常规命中请求在两档回填策略下逐拍行为完全一致。",
+            f"当前「{meta['name']}」策略约束缺失回填的双路读出时机：{meta['desc']}，与慢存回填页、黄金主存对读严格对齐。",
             "写命中按四位掩码精准改写局部字节并置脏，终局全片冲刷后慢存与黄金参考主存逐字一致。",
         ],
         "table": {
             "headers": ["序号", "操作", "字地址", "标记", "组号", "字偏移", "查表结果", "字数据", "核对说明"],
             "rows": rows,
+        },
+        "secondary_table": {
+            "headers": ["样本", "目标地址", "行内字位", f"双路读出时机（{meta['name']}）", "黄金对读"],
+            "rows": align_rows,
         },
     }
 
@@ -209,45 +263,93 @@ def evict_view(force_run: bool = False) -> dict:
 
 
 def refill_view(force_run: bool = False) -> dict:
-    ok, log = _ensure_log("run_refill.sh", "refill.log", force_run=force_run)
-    bursts = log_parser.parse_tagged_lines(log, "BURST")
-    summary = log_parser.parse_summary(log)
-    plan_rows = runner.read_pipe_table(runner.SCENARIOS_DIR / "refill_latency_cases.txt")
+    # 既有突发回填激励仍作为本页健康依赖运行（常规缺失握手不回归），展示改用策略四档样本
+    ok, _ = _ensure_log("run_refill.sh", "refill.log", force_run=force_run)
+    summary = log_parser.parse_summary(runner.read_run_log("refill.log"))
 
-    rows = [
-        [
-            str(i),
-            b.get("addr", ""),
-            f"字位 {b.get('off', '0')}",
-            f"{b.get('lat', '0')} 拍",
-            f"{b.get('cycles', '0')} 拍",
-            "命中" if b.get("hit") == "1" else "整行回填",
-            b.get("rdata", ""),
-        ]
-        for i, b in enumerate(bursts, 1)
-    ]
+    active = refill_policy.active_policy()
+    meta = refill_policy.POLICY_META.get(active, refill_policy.POLICY_META["line_done"])
+
+    # 策略专项四档样本（行首/行中/行末缺失 + 无缺失命中对照），按当前生效策略取档
+    gate = refill_policy.policy_gate_view()
+    mode_logs = gate.get("logs", {})
+    active_parsed = mode_logs.get(active, {})
+    samples = active_parsed.get("samples", [])
+
+    label_cn = {
+        "line_head_off0": "行首字缺失",
+        "line_mid_off2": "行中字缺失",
+        "line_tail_off3": "行末字缺失",
+        "no_miss_hit": "无缺失命中对照",
+    }
+    sample_rows = []
+    for idx, s in enumerate(samples, 1):
+        is_hit = s.get("exp_hit") == "1"
+        if is_hit:
+            product = "直接命中（绿灯）"
+        else:
+            product = "半行有成品" if s.get("half_product") == "1" else "整行落定放行"
+        sample_rows.append(
+            [
+                str(idx),
+                label_cn.get(s.get("label", ""), s.get("label", "")),
+                s.get("addr", ""),
+                f"字位 {s.get('off', '0')}",
+                "命中" if is_hit else "缺失回填",
+                "不涉及（查表命中）" if is_hit else f"{s.get('beats_at_rsp', '0')} 拍",
+                product,
+                "一致" if s.get("rdata") == s.get("golden") else "偏差",
+            ]
+        )
+
+    # 两档策略对照：调换策略后半行成品结论须整表互换
+    swap_rows = []
+    crit_map = gate.get("crit_samples", {})
+    line_map = gate.get("line_samples", {})
+    for lbl in ("line_head_off0", "line_mid_off2", "line_tail_off3", "no_miss_hit"):
+        c = crit_map.get(lbl, {})
+        d = line_map.get(lbl, {})
+        c_txt = "直接命中" if c.get("rsp_hit") == "1" else ("半行有成品" if c.get("half_product") == "1" else "无成品")
+        d_txt = "直接命中" if d.get("rsp_hit") == "1" else ("半行有成品" if d.get("half_product") == "1" else "无成品")
+        if lbl == "no_miss_hit":
+            verdict = "维持绿灯"
+        else:
+            verdict = "整表互换" if c_txt != d_txt else "异常"
+        swap_rows.append([label_cn.get(lbl, lbl), c_txt, d_txt, verdict])
+
+    beats_total = active_parsed.get("beats_total", 0)
+    beats_match = active_parsed.get("beats_match", 0)
+    gate_ok = bool(active_parsed.get("sim_pass")) and beats_total > 0 and beats_total == beats_match
 
     return {
         "title": "慢存回填",
-        "subtitle": "一拍至十拍可调延迟下级慢存握手与四字突发整行装载验证",
-        "status": "pass" if ok else "fail",
+        "subtitle": "慢存四字突发回填的关键字抢返 / 整行落定两档返回策略与半行成品判定",
+        "status": "pass" if (ok and gate_ok) else "fail",
         "metrics": [
-            {"label": "验证结论", "value": "突发握手稳定" if ok else "握手异常", "tone": "ok" if ok else "bad"},
-            {"label": "回填缺失次数", "value": summary.get("miss", "0"), "tone": "accent"},
-            {"label": "同行立命次数", "value": summary.get("rd_hit", "0"), "tone": "ok"},
-            {"label": "测试延迟档位", "value": "1 / 3 / 6 / 10 拍", "tone": "neutral"},
+            {"label": "生效返回策略", "value": meta["name"], "tone": "accent"},
+            {"label": "半行成品语义", "value": meta["half_line"], "tone": "ok" if active == "crit_first" else "neutral"},
+            {"label": "黄金对读字拍", "value": f"{beats_match}/{beats_total} 一致", "tone": "ok" if gate_ok else "bad"},
+            {"label": "回填缺失次数", "value": summary.get("miss", "0"), "tone": "neutral"},
+            {"label": "同行立命次数", "value": summary.get("rd_hit", "0"), "tone": "neutral"},
         ],
         "highlights": [
-            "无论首次缺失请求落在行内字位零、一、二还是三，回填引擎均按四字完整装载该缓存行并精准返回目标字。",
-            "在高延迟慢存握手期间，控制器保持地址与有效信号稳定直至确认到达，不丢拍、不串字。",
+            f"当前生效策略为「{meta['name']}」：{meta['desc']}；常规命中请求不经过回填状态机，两档策略下逐拍行为完全一致。",
+            "四档样本覆盖目标关键字落在行首字、行中字、行末字的冷读缺失，外加无缺失直接命中对照；命中对照在两档策略下均保持绿灯。",
+            "慢存每返回一个回填字拍即与黄金主存同址字对读，关键字旁路钩与双路命中页半行成品状态严格对齐所选策略。",
         ],
         "table": {
-            "headers": ["序号", "目标地址", "行内字位", "慢存等待", "实测耗时", "结果", "返回数据"],
-            "rows": rows,
+            "headers": ["序号", "样本", "目标地址", "行内字位", "查表结果", "应答时落定拍数", "半行阶段成品", "黄金对读"],
+            "rows": sample_rows if sample_rows else [["暂无策略样本，请点击运行采集", "", "", "", "", "", "", ""]],
         },
         "secondary_table": {
-            "headers": ["档位名称", "慢存延迟", "首访字位", "测试地址", "校验要点"],
-            "rows": plan_rows,
+            "headers": ["样本", "关键字抢返档", "整行落定档", "调换策略结论"],
+            "rows": swap_rows,
+        },
+        "wave_table": {
+            "headers": ["节拍", "主状态机", "慢存握手", "回填落定进度", "关键字钩", "控制器应答", "应答来源"],
+            "rows": log_parser.parse_refill_wave(
+                runner.read_run_log(f"refill_policy_{active}.log")
+            ),
         },
     }
 
@@ -335,6 +437,8 @@ def dual_view(force_run: bool = False) -> dict:
     ok, log = _ensure_log("run_dual.sh", "dual.log", force_run=force_run)
     a_events = log_parser.parse_tagged_lines(log, "BANK_A")
     b_events = log_parser.parse_tagged_lines(log, "BANK_B")
+    parallel = log_parser.parse_tagged_lines(log, "PARALLEL_MISS")
+    beat_rows_raw = log_parser.parse_tagged_lines(log, "DUAL_BEATS")
     summary = log_parser.parse_summary(log)
 
     rows = []
@@ -343,23 +447,44 @@ def dual_view(force_run: bool = False) -> dict:
     for idx, e in enumerate(b_events, 1):
         rows.append(["通道乙", str(idx), log_parser.OP_LABELS.get(e.get("op", ""), e.get("op", "")), e.get("addr", ""), "命中" if e.get("hit") == "1" else "缺失", e.get("rdata", "")])
 
+    active = refill_policy.active_policy()
+    meta = refill_policy.POLICY_META.get(active, refill_policy.POLICY_META["line_done"])
+    p = parallel[-1] if parallel else {}
+    binfo = beat_rows_raw[-1] if beat_rows_raw else {}
+    a_peak = p.get("a_peak_beats", binfo.get("a_peak", "0"))
+    b_peak = p.get("b_peak_beats", binfo.get("b_peak", "0"))
+    a_bypass = p.get("a_bypass", binfo.get("a_bypass", "0"))
+    b_bypass = p.get("b_bypass", binfo.get("b_bypass", "0"))
+    beat_table = [
+        ["通道甲", f"{a_peak} / 4 字拍", "关键字旁路" if a_bypass == "1" else "整行落定", "独立私有，不读通道乙"],
+        ["通道乙", f"{b_peak} / 4 字拍", "关键字旁路" if b_bypass == "1" else "整行落定", "独立私有，不读通道甲"],
+    ]
+    beats_independent = (str(a_peak) == "4" and str(b_peak) == "4")
+
     return {
         "title": "双核隔墙",
-        "subtitle": "双通道并行访问相同组号与地址，校验标记、数据载荷与写回计数完全隔离",
-        "status": "pass" if ok else "fail",
+        "subtitle": "双通道并行访问相同组号与地址，校验标记、数据载荷、写回计数与回填拍数完全隔离",
+        "status": "pass" if (ok and beats_independent) else "fail",
         "metrics": [
             {"label": "隔离结论", "value": "双通道零串扰" if ok else "发现串扰", "tone": "ok" if ok else "bad"},
             {"label": "通道甲缺失/写回", "value": f"{summary.get('a_miss', '0')} / {summary.get('a_wb', '0')}", "tone": "accent"},
             {"label": "通道乙缺失/写回", "value": f"{summary.get('b_miss', '0')} / {summary.get('b_wb', '0')}", "tone": "ok"},
+            {"label": "回填策略", "value": meta["name"], "tone": "neutral"},
+            {"label": "私拍独立", "value": "甲4拍/乙4拍" if beats_independent else "未齐", "tone": "ok" if beats_independent else "bad"},
             {"label": "偏差计数", "value": summary.get("errors", "0"), "tone": "ok" if summary.get("errors", "0") == "0" else "bad"},
         ],
         "highlights": [
             "通道甲与通道乙同时向组四地址 0x0010 写入不同数据，各自独立维护标记与脏位。",
+            "两核同拍发起并行读缺失时，回填拍数私有读各自推进到四字装满，任一方的回填进度都不受邻核通道波及。",
             "通道甲随后连续写入同组新标记触发三路冲突写回，通道乙再次读出 0x0010 依旧直接命中且写回计数为零。",
         ],
         "table": {
             "headers": ["通道", "步序", "操作", "字地址", "结果", "读出字"],
             "rows": rows,
+        },
+        "secondary_table": {
+            "headers": ["通道", "回填拍数私有读峰值", "应答来源", "隔墙性质"],
+            "rows": beat_table,
         },
     }
 
@@ -466,33 +591,47 @@ def verdict_view(force_run: bool = False) -> dict:
     batch = batch_view(force_run=False)
     synth = synth_view(force_run=False)
     prof_ok, _ = runner.run_script("check_profiles.sh")
+    gate = refill_policy.policy_gate_view()
 
     batch_ok = batch["status"] == "pass"
     synth_ok = synth["status"] == "pass"
-    final_ok = batch_ok and synth_ok and prof_ok and (all_ok is not False)
+    gate_ok = bool(gate.get("passed"))
+    active = gate.get("active_policy") or refill_policy.active_policy()
+    meta = refill_policy.POLICY_META.get(active, refill_policy.POLICY_META["line_done"])
+    final_ok = batch_ok and synth_ok and prof_ok and gate_ok and (all_ok is not False)
 
     rows = [
         ["01", "六套黄金主存仿真激励", "覆盖读写、替换、突发回填、维护、守望与双通道隔离", "通过" if batch_ok else "未通过"],
         ["02", "可综合零锁存器净查", "全核心模块层级综合，零隐含锁存器且零组合环路", "通过" if synth_ok else "未通过"],
         ["03", "微架构配置方案完整性", "二十四组架构方案目录与基线配置齐备", "通过" if prof_ok else "未通过"],
+        ["04", "回填返回策略联检门", f"两档策略×四档样本半行成品整表互换，锁定「{meta['name']}」", "通过" if gate_ok else "未通过"],
     ]
 
     return {
         "title": "联检终评",
-        "subtitle": "同步验证波形仿真、黄金主存一致性与综合零锁存三项硬指标",
+        "subtitle": "同步验证波形仿真、黄金主存一致性、综合零锁存与回填策略对齐四项硬指标",
         "status": "pass" if final_ok else "fail",
         "metrics": [
             {"label": "终评结论", "value": "全项达标" if final_ok else "尚有缺口", "tone": "ok" if final_ok else "bad"},
             {"label": "仿真检验", "value": "6/6 通过" if batch_ok else "未全过", "tone": "ok" if batch_ok else "bad"},
             {"label": "综合净查", "value": "零锁存" if synth_ok else "未通过", "tone": "ok" if synth_ok else "bad"},
             {"label": "配置方案", "value": "24 组就绪" if prof_ok else "缺失", "tone": "ok" if prof_ok else "bad"},
+            {"label": "策略联检门", "value": f"锁定{meta['name']}" if gate_ok else "未对齐", "tone": "ok" if gate_ok else "bad"},
         ],
         "highlights": [
-            "联检终评同时要求全部仿真激励通过、黄金主存零误差、逻辑综合零锁存器与配置目录完整，缺一不可。",
-            "点击上方“一键全量联检”可现场重跑全套仿真与综合流程并刷新所有页面数据。",
+            "联检终评同时要求全部仿真激励通过、黄金主存零误差、逻辑综合零锁存器、配置目录完整与回填策略门通过，缺一不可。",
+            "策略联检门独立于仿真与综合：只核验两档策略下四档样本半行成品结论整表互换与黄金对读，两道门禁不得互相顶替。",
+            "点击上方“一键全量联检”可现场重跑全套仿真、综合与双策略样本流程并刷新所有页面数据。",
         ],
         "table": {
             "headers": ["编号", "验收项目", "检验标准", "终评结论"],
             "rows": rows,
+        },
+        "secondary_table": {
+            "headers": ["策略门断言", "结论", "核验细节"],
+            "rows": [
+                [item["name"], "通过" if item["ok"] else "未通过", item["detail"]]
+                for item in gate.get("checks", [])
+            ],
         },
     }

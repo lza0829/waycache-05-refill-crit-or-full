@@ -386,6 +386,132 @@ function DecodePage() {
   );
 }
 
+function RefillPage() {
+  const [data, setData] = useState(null);
+  const [policy, setPolicy] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [switching, setSwitching] = useState("");
+  const [err, setErr] = useState("");
+
+  const fetchData = useCallback(async (method) => {
+    setBusy(true);
+    setErr("");
+    try {
+      const [view, pol] = await Promise.all([
+        requestView("/api/refill", method),
+        requestView("/api/refill-policy", "GET"),
+      ]);
+      setData(view);
+      setPolicy(pol);
+    } catch (e) {
+      setErr(String(e.message || e));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchData("GET");
+  }, [fetchData]);
+
+  const switchPolicy = useCallback(
+    async (mode) => {
+      if (!policy || mode === policy.active) return;
+      setSwitching(mode);
+      setErr("");
+      try {
+        await requestView(`/api/refill-policy/${mode}`, "POST");
+        await fetchData("GET");
+      } catch (e) {
+        setErr(String(e.message || e));
+      } finally {
+        setSwitching("");
+      }
+    },
+    [policy, fetchData]
+  );
+
+  const modeOptions = [
+    { key: "crit_first", label: "关键字抢返", hint: "关键字拍返回即当场交数，半行阶段有成品" },
+    { key: "line_done", label: "整行落定", hint: "四字装满落定后才放行，半行阶段无成品" },
+  ];
+
+  return (
+    <article className="workspace-sheet">
+      <div className="sheet-header">
+        <div>
+          <div className="sheet-title-row">
+            <h2>{safeText(data?.title || "慢存回填")}</h2>
+            <StatusBanner status={data?.status} busy={busy} />
+          </div>
+          <p className="sheet-subtitle">{safeText(data?.subtitle || "正在读取回填策略与仿真记录")}</p>
+        </div>
+        <div className="sheet-actions">
+          <button type="button" className="btn-ghost" disabled={busy} onClick={() => fetchData("GET")}>
+            刷新视图
+          </button>
+          <button type="button" className="btn-primary" disabled={busy} onClick={() => fetchData("POST")}>
+            {busy ? "执行中…" : "运行双策略样本验证"}
+          </button>
+        </div>
+      </div>
+
+      <div className="policy-switch-card">
+        <span className="highlights-tag">回填返回策略</span>
+        <div className="policy-mode-grid">
+          {modeOptions.map((opt) => {
+            const activeNow = policy?.active === opt.key;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                className={`policy-mode-chip ${activeNow ? "active" : ""}`}
+                disabled={Boolean(switching)}
+                onClick={() => switchPolicy(opt.key)}
+              >
+                <strong>{opt.label}{activeNow ? "（生效中）" : ""}</strong>
+                <small>{opt.hint}</small>
+                <em>{switching === opt.key ? "切换中…" : activeNow ? "已锁定" : "点击切换"}</em>
+              </button>
+            );
+          })}
+        </div>
+        <p className="policy-footnote">
+          切换策略会重写 RTL 策略宏并重新编译；调换后行首字与行末字缺失样本的半行成品结论整表互换，无缺失命中对照始终绿灯。
+        </p>
+      </div>
+
+      {err && <div className="error-strip">{safeText(err)}</div>}
+
+      {Array.isArray(data?.metrics) && data.metrics.length > 0 && (
+        <div className="metric-grid">
+          {data.metrics.map((m, idx) => (
+            <div key={idx} className={`metric-tile tone-${m.tone || "neutral"}`}>
+              <span className="metric-label">{safeText(m.label)}</span>
+              <strong className="metric-value">{safeText(m.value)}</strong>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {Array.isArray(data?.highlights) && data.highlights.length > 0 && (
+        <div className="highlights-card">
+          <span className="highlights-tag">硬件要点</span>
+          <ul>
+            {data.highlights.map((line, i) => (
+              <li key={i}>{safeText(line)}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <DataTable title="四档样本半行成品判定（行首/行中/行末缺失 + 命中对照）" table={data?.table} />
+      <DataTable title="两档策略整表互换对照" table={data?.secondary_table} />
+      <DataTable title="首样本回填窗口逐拍时序采样（可核查）" table={data?.wave_table} />
+    </article>
+  );
+}
+
 export default function App() {
   const navigate = useNavigate();
 
@@ -463,14 +589,7 @@ export default function App() {
           />
           <Route
             path="/refill"
-            element={
-              <ViewPage
-                endpoint="/api/refill"
-                title="慢存回填"
-                runLabel="运行突发回填验证"
-                secondaryTitle="多档慢存延迟检验方案"
-              />
-            }
+            element={<RefillPage />}
           />
           <Route path="/maint" element={<ViewPage endpoint="/api/maint" title="清行冲刷" runLabel="运行维护冲刷验证" />} />
           <Route path="/watchdog" element={<ViewPage endpoint="/api/watchdog" title="总线守望" runLabel="运行异常守望验证" />} />
